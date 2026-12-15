@@ -17,7 +17,7 @@ RUN uv venv && uv pip install -e .
 COPY start.sh /start.sh
 RUN chmod +x /start.sh
 
-EXPOSE 1200
+EXPOSE 10000
 
-# Render expose 1200 vers le MCP ; RSSHub reste interne sur 1201
+# Render route le PORT env (defaut 10000) vers le MCP ; RSSHub reste interne sur 1201
 CMD ["/start.sh"]
