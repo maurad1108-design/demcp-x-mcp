@@ -5,6 +5,7 @@ import time
 import xml.etree.ElementTree as ET
 from email.utils import parsedate_to_datetime
 from typing import Any
+from urllib.parse import quote
 
 import httpx
 from mcp.server.fastmcp import FastMCP
@@ -140,6 +141,45 @@ async def search_tweets(keyword: str = "", limit: int = 10) -> str:
     if not rows:
         return json.dumps({"error": f"aucun résultat pour '{kw}' : vérifier les cookies X et l'état de RSSHub"})
     return json.dumps(rows[: max(1, limit)], ensure_ascii=False)
+
+
+@mcp.tool()
+async def search_news(keyword: str = "", limit: int = 10) -> str:
+    """Recherche d'actualités par mot-clé sur Google News (flux RSS public, sans authentification). Utile pour mesurer le buzz médiatique d'une crypto. limit = nombre d'articles."""
+    kw = keyword.strip()
+    if not kw:
+        return json.dumps({"error": "keyword requis"})
+    key = f"news:{kw}"
+    items = await fetch_route_abs(f"https://news.google.com/rss/search?q={quote(kw)}&hl=fr&gl=FR&ceid=FR:fr", key)
+    if not items:
+        return json.dumps({"error": f"aucun article pour '{kw}' : vérifier le mot-clé"})
+    return json.dumps(items[: max(1, limit)], ensure_ascii=False)
+
+
+async def fetch_route_abs(url: str, key: str) -> list[dict[str, Any]]:
+    now = time.time()
+    if key in CACHE:
+        age = now - CACHE[key][0]
+        items = CACHE[key][1]
+        if items and age < TTL:
+            return items
+        if not items and age < TTL_ERREUR:
+            return items
+    items: list[dict[str, Any]] = []
+    for essai in range(2):
+        try:
+            async with httpx.AsyncClient(timeout=30, follow_redirects=True) as c:
+                r = await c.get(url, headers={"User-Agent": "Mozilla/5.0"})
+                if r.status_code == 200:
+                    items = parse_feed(r.text, key)
+        except Exception as e:
+            print(f"Erreur flux {url} (essai {essai + 1}) : {e}")
+            items = []
+        if items:
+            break
+        await asyncio.sleep(5)
+    CACHE[key] = (time.time(), items)
+    return items
 
 
 @mcp.tool()
