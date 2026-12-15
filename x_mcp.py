@@ -13,8 +13,13 @@ from mcp.server.fastmcp import FastMCP
 PORT = int(os.environ.get("PORT", "8080"))
 mcp = FastMCP("x-watch", host="0.0.0.0", port=PORT)
 
-# RSSHub local (même conteneur, port interne 1201)
+# RSSHub local (même conteneur, port interne 1201) — source primaire
 RSSHUB = os.environ.get("RSSHUB_URL", "http://127.0.0.1:1201")
+
+# TwexAPI (source secondaire, fallback quand RSSHub/X cookies sont morts).
+# Cle API via env TWEXAPI_KEY. Endpoints: /twitter/user/last_tweets, /twitter/tweet/advanced_search
+TWEXAPI_KEY = os.environ.get("TWEXAPI_KEY", "")
+TWEXAPI_BASE = os.environ.get("TWEXAPI_BASE", "https://api.twexapi.io")
 
 # Comptes suivis par défaut : handle_sans_@:label (surchargeable via TRACKED_ACCOUNTS sur Render)
 DEFAULT_ACCOUNTS = {
@@ -88,7 +93,63 @@ async def _get_feed(path: str, key: str) -> list[dict[str, Any]]:
     return []
 
 
-async def fetch_route(path: str, key: str, retries: int = 1) -> list[dict[str, Any]]:
+async def _fetch_twexapi_user(handle: str) -> list[dict[str, Any]]:
+    """Fallback TwexAPI : derniers tweets d'un compte via /twitter/user/last_tweets."""
+    if not TWEXAPI_KEY:
+        return []
+    try:
+        async with httpx.AsyncClient(timeout=30) as c:
+            r = await c.get(
+                f"{TWEXAPI_BASE}/twitter/user/last_tweets",
+                params={"username": handle},
+                headers={"X-API-Key": TWEXAPI_KEY}
+            )
+            if r.status_code != 200:
+                return []
+            data = r.json()
+            tweets = data.get("data", []) or data.get("tweets", []) or []
+            return [{
+                "account": handle,
+                "title": (t.get("text") or "")[:300],
+                "link": f"https://x.com/{handle}/status/{t.get('id', '')}",
+                "date": t.get("created_at", ""),
+                "text": (t.get("text") or "")[:600],
+                "source": "twexapi"
+            } for t in tweets[:20]]
+    except Exception as e:
+        print(f"TwexAPI user @{handle}: {e}")
+        return []
+
+
+async def _fetch_twexapi_search(keyword: str) -> list[dict[str, Any]]:
+    """Fallback TwexAPI : recherche par mot-cle via /twitter/tweet/advanced_search."""
+    if not TWEXAPI_KEY:
+        return []
+    try:
+        async with httpx.AsyncClient(timeout=30) as c:
+            r = await c.post(
+                f"{TWEXAPI_BASE}/twitter/tweet/advanced_search",
+                json={"query": keyword, "queryType": "Top", "count": 20},
+                headers={"X-API-Key": TWEXAPI_KEY, "Content-Type": "application/json"}
+            )
+            if r.status_code != 200:
+                return []
+            data = r.json()
+            tweets = data.get("data", []) or data.get("tweets", []) or []
+            return [{
+                "account": t.get("user", {}).get("screen_name", "?") if isinstance(t.get("user"), dict) else "?",
+                "title": (t.get("text") or "")[:300],
+                "link": f"https://x.com/i/status/{t.get('id', '')}",
+                "date": t.get("created_at", ""),
+                "text": (t.get("text") or "")[:600],
+                "source": "twexapi"
+            } for t in tweets[:20]]
+    except Exception as e:
+        print(f"TwexAPI search '{keyword}': {e}")
+        return []
+
+
+async def fetch_route(path: str, key: str, retries: int = 1, twexapi_fallback=None) -> list[dict[str, Any]]:
     now = time.time()
     if key in CACHE:
         age = now - CACHE[key][0]
@@ -108,6 +169,14 @@ async def fetch_route(path: str, key: str, retries: int = 1) -> list[dict[str, A
             break
         if essai < retries:
             await asyncio.sleep(5)
+    # Fallback TwexAPI si RSSHub/X cookies sont morts (Nitter archive, XCancel offline en 2026)
+    if not items and twexapi_fallback is not None:
+        try:
+            items = await twexapi_fallback()
+            if items:
+                print(f"Fallback TwexAPI reussi pour {key} ({len(items)} posts)")
+        except Exception as e:
+            print(f"Fallback TwexAPI echoue pour {key}: {e}")
     CACHE[key] = (time.time(), items)
     return items
 
@@ -121,25 +190,28 @@ def cle_date(x: dict[str, Any]) -> float:
 
 @mcp.tool()
 async def get_user_tweets(handle: str = "", limit: int = 10) -> str:
-    """Derniers posts du compte X indiqué. handle = nom sans @ (ex. injective). limit = nombre de posts."""
+    """Derniers posts du compte X indiqué. handle = nom sans @ (ex. injective). limit = nombre de posts.
+    Source primaire RSSHub, fallback TwexAPI si TWEXAPI_KEY est configure."""
     h = handle.strip().lstrip("@")
     if not h:
         return json.dumps({"error": "handle requis, ex. injective"})
-    rows = await fetch_route(f"/twitter/user/{h}", h, retries=1)
+    rows = await fetch_route(f"/twitter/user/{h}", h, retries=1,
+                             twexapi_fallback=lambda: _fetch_twexapi_user(h))
     if not rows:
-        return json.dumps({"error": f"aucun post pour @{h} : vérifier le handle, les cookies X (TWITTER_AUTH_TOKEN/TWITTER_CT0) et l'état de RSSHub", "rsshub": RSSHUB})
+        return json.dumps({"error": f"aucun post pour @{h} : RSSHub indisponible et TWEXAPI_KEY non configuree ou invalide", "rsshub": RSSHUB, "twexapi_configured": bool(TWEXAPI_KEY)})
     return json.dumps(rows[: max(1, limit)], ensure_ascii=False)
 
 
 @mcp.tool()
 async def search_tweets(keyword: str = "", limit: int = 10) -> str:
-    """Recherche X par mot-clé (nécessite les cookies d'un compte connecté). limit = nombre de posts."""
+    """Recherche X par mot-clé. limit = nombre de posts. Fallback TwexAPI si TWEXAPI_KEY configure."""
     kw = keyword.strip()
     if not kw:
         return json.dumps({"error": "keyword requis"})
-    rows = await fetch_route(f"/twitter/search/keyword/{kw}", f"search:{kw}", retries=2)
+    rows = await fetch_route(f"/twitter/search/keyword/{kw}", f"search:{kw}", retries=2,
+                             twexapi_fallback=lambda: _fetch_twexapi_search(kw))
     if not rows:
-        return json.dumps({"error": f"aucun résultat pour '{kw}' : vérifier les cookies X et l'état de RSSHub"})
+        return json.dumps({"error": f"aucun résultat pour '{kw}' : RSSHub indisponible et TWEXAPI_KEY non configuree ou invalide"})
     return json.dumps(rows[: max(1, limit)], ensure_ascii=False)
 
 
@@ -184,16 +256,18 @@ async def fetch_route_abs(url: str, key: str) -> list[dict[str, Any]]:
 
 @mcp.tool()
 async def get_watchlist_tweets(limit_per_account: int = 5) -> str:
-    """Derniers posts de tous les comptes de la liste de veille (portefeuille crypto), par compte, du plus récent au plus ancien. limit_per_account = posts par compte."""
+    """Derniers posts de tous les comptes de la liste de veille (portefeuille crypto), par compte, du plus récent au plus ancien. limit_per_account = posts par compte.
+    Fallback TwexAPI par compte si RSSHub est indisponible."""
     rows: list[dict[str, Any]] = []
     errors: list[dict[str, str]] = []
     for h, label in tracked().items():
-        got = await fetch_route(f"/twitter/user/{h}", h, retries=1)
+        got = await fetch_route(f"/twitter/user/{h}", h, retries=1,
+                                twexapi_fallback=lambda h=h: _fetch_twexapi_user(h))
         for r in got[: max(1, limit_per_account)]:
             r["label"] = label
             rows.append(r)
         if not got:
-            errors.append({"handle": h, "label": label, "error": "aucun post : handle ou cookies à vérifier"})
+            errors.append({"handle": h, "label": label, "error": "aucun post : RSSHub et TwexAPI indisponibles"})
         await asyncio.sleep(PAUSE_ENTRE_COMPTES)
     rows.sort(key=cle_date, reverse=True)
     return json.dumps({"tweets": rows, "errors": errors}, ensure_ascii=False)
@@ -208,14 +282,24 @@ async def get_watchlist() -> str:
 
 @mcp.tool()
 async def health() -> str:
-    """État du serveur et de RSSHub."""
-    status = {"mcp": "ok", "rsshub_url": RSSHUB, "accounts_tracked": len(tracked())}
+    """État du serveur, de RSSHub et de la config TwexAPI (fallback)."""
+    status = {"mcp": "ok", "rsshub_url": RSSHUB, "accounts_tracked": len(tracked()),
+              "twexapi_configured": bool(TWEXAPI_KEY)}
     try:
         async with httpx.AsyncClient(timeout=15) as c:
             r = await c.get(f"{RSSHUB}/healthz")
             status["rsshub"] = f"HTTP {r.status_code}"
     except Exception as e:
         status["rsshub"] = f"injoignable : {e}"
+    if TWEXAPI_KEY:
+        try:
+            async with httpx.AsyncClient(timeout=15) as c:
+                r = await c.get(f"{TWEXAPI_BASE}/twitter/user/last_tweets",
+                                params={"username": "bitcoin"},
+                                headers={"X-API-Key": TWEXAPI_KEY})
+                status["twexapi"] = f"HTTP {r.status_code}"
+        except Exception as e:
+            status["twexapi"] = f"injoignable : {e}"
     return json.dumps(status)
 
 
