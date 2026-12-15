@@ -8,10 +8,11 @@ from typing import Any
 import httpx
 from mcp.server.fastmcp import FastMCP
 
-mcp = FastMCP("x-watch", host="0.0.0.0", port=8080)
+PORT = int(os.environ.get("PORT", "8080"))
+mcp = FastMCP("x-watch", host="0.0.0.0", port=PORT)
 
-# RSSHub local (même conteneur, port 1200)
-RSSHUB = os.environ.get("RSSHUB_URL", "http://127.0.0.1:1200")
+# RSSHub local (même conteneur, port interne 1201)
+RSSHUB = os.environ.get("RSSHUB_URL", "http://127.0.0.1:1201")
 
 # Comptes suivis par défaut : handle_sans_@:label (surchargeable via TRACKED_ACCOUNTS sur Render)
 DEFAULT_ACCOUNTS = {
