@@ -18,11 +18,11 @@ RSSHUB = os.environ.get("RSSHUB_URL", "http://127.0.0.1:1201")
 # Comptes suivis par défaut : handle_sans_@:label (surchargeable via TRACKED_ACCOUNTS sur Render)
 DEFAULT_ACCOUNTS = {
     "injective": "INJ",
-    "akashnet_": "AKT",
-    "io_net": "IO",
+    "akashnet": "AKT",
+    "ionet": "IO",
     "ASI_Alliance": "FET",
     "graphprotocol": "GRT",
-    "JasmyOfficial": "JASMY",
+    "Jasmy_Global": "JASMY",
     "ankr": "ANKR",
     "cosmos": "ATOM",
     "quant_ledger": "QNT",
