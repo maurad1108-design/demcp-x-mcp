@@ -17,7 +17,7 @@ mcp = FastMCP("x-watch", host="0.0.0.0", port=PORT)
 RSSHUB = os.environ.get("RSSHUB_URL", "http://127.0.0.1:1201")
 
 # TwexAPI (source secondaire, fallback quand RSSHub/X cookies sont morts).
-# Cle API via env TWEXAPI_KEY. Endpoints: /twitter/user/last_tweets, /twitter/tweet/advanced_search
+# Cle API via env TWEXAPI_KEY. Endpoints TwexAPI: POST /twitter/{screen_name}/timeline/page, POST /twitter/advanced_search/page
 TWEXAPI_KEY = os.environ.get("TWEXAPI_KEY", "")
 TWEXAPI_BASE = os.environ.get("TWEXAPI_BASE", "https://api.twexapi.io")
 
@@ -94,20 +94,21 @@ async def _get_feed(path: str, key: str) -> list[dict[str, Any]]:
 
 
 async def _fetch_twexapi_user(handle: str) -> list[dict[str, Any]]:
-    """Fallback TwexAPI : derniers tweets d'un compte via /twitter/user/last_tweets."""
+    """Fallback TwexAPI : derniers tweets d'un compte via POST /twitter/{screen_name}/timeline/page."""
     if not TWEXAPI_KEY:
         return []
     try:
         async with httpx.AsyncClient(timeout=30) as c:
-            r = await c.get(
-                f"{TWEXAPI_BASE}/twitter/user/last_tweets",
-                params={"username": handle},
-                headers={"Authorization": f"Bearer {TWEXAPI_KEY}"}
+            r = await c.post(
+                f"{TWEXAPI_BASE}/twitter/{handle}/timeline/page",
+                json={"next_cursor": "", "count": 20},
+                headers={"Authorization": f"Bearer {TWEXAPI_KEY}", "Content-Type": "application/json"}
             )
             if r.status_code != 200:
+                print(f"TwexAPI user @{handle}: HTTP {r.status_code}")
                 return []
             data = r.json()
-            tweets = data.get("data", []) or data.get("tweets", []) or []
+            tweets = (data.get("data") or {}).get("tweets", []) or data.get("tweets", []) or data.get("data", [])
             return [{
                 "account": handle,
                 "title": (t.get("text") or "")[:300],
@@ -122,20 +123,21 @@ async def _fetch_twexapi_user(handle: str) -> list[dict[str, Any]]:
 
 
 async def _fetch_twexapi_search(keyword: str) -> list[dict[str, Any]]:
-    """Fallback TwexAPI : recherche par mot-cle via /twitter/tweet/advanced_search."""
+    """Fallback TwexAPI : recherche par mot-cle via POST /twitter/advanced_search/page."""
     if not TWEXAPI_KEY:
         return []
     try:
         async with httpx.AsyncClient(timeout=30) as c:
             r = await c.post(
-                f"{TWEXAPI_BASE}/twitter/tweet/advanced_search",
-                json={"query": keyword, "queryType": "Top", "count": 20},
+                f"{TWEXAPI_BASE}/twitter/advanced_search/page",
+                json={"query": keyword, "query_type": "Top", "count": 20},
                 headers={"Authorization": f"Bearer {TWEXAPI_KEY}", "Content-Type": "application/json"}
             )
             if r.status_code != 200:
+                print(f"TwexAPI search '{keyword}': HTTP {r.status_code}")
                 return []
             data = r.json()
-            tweets = data.get("data", []) or data.get("tweets", []) or []
+            tweets = (data.get("data") or {}).get("tweets", []) or data.get("tweets", []) or data.get("data", [])
             return [{
                 "account": t.get("user", {}).get("screen_name", "?") if isinstance(t.get("user"), dict) else "?",
                 "title": (t.get("text") or "")[:300],
@@ -294,9 +296,9 @@ async def health() -> str:
     if TWEXAPI_KEY:
         try:
             async with httpx.AsyncClient(timeout=15) as c:
-                r = await c.get(f"{TWEXAPI_BASE}/twitter/user/last_tweets",
-                                params={"username": "bitcoin"},
-                                headers={"Authorization": f"Bearer {TWEXAPI_KEY}"})
+                r = await c.post(f"{TWEXAPI_BASE}/twitter/bitcoin/timeline/page",
+                                 json={"next_cursor": "", "count": 1},
+                                 headers={"Authorization": f"Bearer {TWEXAPI_KEY}", "Content-Type": "application/json"})
                 status["twexapi"] = f"HTTP {r.status_code}"
         except Exception as e:
             status["twexapi"] = f"injoignable : {e}"
