@@ -108,7 +108,7 @@ async def _fetch_twexapi_user(handle: str) -> list[dict[str, Any]]:
                 print(f"TwexAPI user @{handle}: HTTP {r.status_code}")
                 return []
             data = r.json()
-            tweets = (data.get("data") or {}).get("tweets", []) or data.get("tweets", []) or data.get("data", [])
+            tweets = data.get("data", []) if isinstance(data.get("data"), list) else []
             return [{
                 "account": handle,
                 "title": (t.get("text") or "")[:300],
@@ -130,18 +130,18 @@ async def _fetch_twexapi_search(keyword: str) -> list[dict[str, Any]]:
         async with httpx.AsyncClient(timeout=30) as c:
             r = await c.post(
                 f"{TWEXAPI_BASE}/twitter/advanced_search/page",
-                json={"query": keyword, "query_type": "Top", "count": 20},
+                json={"searchTerms": [keyword], "sortBy": "Latest", "next_cursor": ""},
                 headers={"Authorization": f"Bearer {TWEXAPI_KEY}", "Content-Type": "application/json"}
             )
             if r.status_code != 200:
                 print(f"TwexAPI search '{keyword}': HTTP {r.status_code}")
                 return []
             data = r.json()
-            tweets = (data.get("data") or {}).get("tweets", []) or data.get("tweets", []) or data.get("data", [])
+            tweets = data.get("data", []) if isinstance(data.get("data"), list) else []
             return [{
                 "account": t.get("user", {}).get("screen_name", "?") if isinstance(t.get("user"), dict) else "?",
                 "title": (t.get("text") or "")[:300],
-                "link": f"https://x.com/i/status/{t.get('id', '')}",
+                "link": f"https://x.com/i/status/{t.get('tweet_id', t.get('id', ''))}",
                 "date": t.get("created_at", ""),
                 "text": (t.get("text") or "")[:600],
                 "source": "twexapi"
