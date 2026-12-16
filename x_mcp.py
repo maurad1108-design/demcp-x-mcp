@@ -102,7 +102,7 @@ async def _fetch_twexapi_user(handle: str) -> list[dict[str, Any]]:
             r = await c.get(
                 f"{TWEXAPI_BASE}/twitter/user/last_tweets",
                 params={"username": handle},
-                headers={"X-API-Key": TWEXAPI_KEY}
+                headers={"Authorization": f"Bearer {TWEXAPI_KEY}"}
             )
             if r.status_code != 200:
                 return []
@@ -130,7 +130,7 @@ async def _fetch_twexapi_search(keyword: str) -> list[dict[str, Any]]:
             r = await c.post(
                 f"{TWEXAPI_BASE}/twitter/tweet/advanced_search",
                 json={"query": keyword, "queryType": "Top", "count": 20},
-                headers={"X-API-Key": TWEXAPI_KEY, "Content-Type": "application/json"}
+                headers={"Authorization": f"Bearer {TWEXAPI_KEY}", "Content-Type": "application/json"}
             )
             if r.status_code != 200:
                 return []
@@ -296,7 +296,7 @@ async def health() -> str:
             async with httpx.AsyncClient(timeout=15) as c:
                 r = await c.get(f"{TWEXAPI_BASE}/twitter/user/last_tweets",
                                 params={"username": "bitcoin"},
-                                headers={"X-API-Key": TWEXAPI_KEY})
+                                headers={"Authorization": f"Bearer {TWEXAPI_KEY}"})
                 status["twexapi"] = f"HTTP {r.status_code}"
         except Exception as e:
             status["twexapi"] = f"injoignable : {e}"
