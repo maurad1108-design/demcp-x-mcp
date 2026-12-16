@@ -294,14 +294,9 @@ async def health() -> str:
     except Exception as e:
         status["rsshub"] = f"injoignable : {e}"
     if TWEXAPI_KEY:
-        try:
-            async with httpx.AsyncClient(timeout=15) as c:
-                r = await c.post(f"{TWEXAPI_BASE}/twitter/bitcoin/timeline/page",
-                                 json={"next_cursor": "", "count": 1},
-                                 headers={"Authorization": f"Bearer {TWEXAPI_KEY}", "Content-Type": "application/json"})
-                status["twexapi"] = f"HTTP {r.status_code}"
-        except Exception as e:
-            status["twexapi"] = f"injoignable : {e}"
+        # Pas d'appel reseau ici : un health ne doit pas consommer de credits TwexAPI
+        # ni etre rate-limite (429) quand deux health sont appeles en parallele.
+        status["twexapi"] = "cle configuree (fallback actif, non teste en health)"
     return json.dumps(status)
 
 
